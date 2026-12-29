@@ -1,0 +1,34 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 构建并自检
+        run: |
+          node build/build.mjs
+          npm test
+          git diff --exit-code -- dist
+      - name: 打包扩展（dist/extension → zip）
+        run: |
+          cd dist/extension
+          zip -r ../starstudy-cx-extension.zip .
+      - name: 创建 GitHub Release 并上传安装包
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/starstudy-cx.user.js
+            dist/starstudy-cx-extension.zip

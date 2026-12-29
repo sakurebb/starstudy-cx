@@ -10,7 +10,8 @@
   "scripts": {
     "build": "node build/build.mjs",
     "check": "node --check dist/starstudy-cx.user.js && node --check dist/extension/content.js",
-    "test": "node tests/verify.mjs"
+    "test": "node tests/verify.mjs",
+    "release": "node scripts/release.mjs"
   },
   "license": "MIT"
 }

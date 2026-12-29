@@ -73,7 +73,8 @@
 ├─ CHANGELOG.md            # 版本迭代记录（Keep a Changelog 风格）
 ├─ LICENSE                 # MIT（含 jQuery 声明）
 ├─ .gitignore              # 忽略 .workbuddy/、legacy/ 等本地目录
-├─ .github/workflows/ci.yml  # CI：构建 → 自检 → 检查 dist 与源码同步
+├─ .github/workflows/ci.yml    # CI：构建 → 自检 → 检查 dist 与源码同步
+├─ .github/workflows/release.yml  # 推送 vX.Y.Z 标签：重新校验 → 打 zip → 创建 GitHub Release
 ├─ src/
 │  ├─ meta.json            # UserScript 元数据（name / namespace / match / grant…，版本号取自 package.json）
 │  ├─ config.js            # setting 默认配置
@@ -88,6 +89,7 @@
 │  ├─ extension/icons/     # 扩展图标（16/32/48/128 PNG）
 │  └─ main.js              # 入口分派（按页面类型）+ switchToNormal
 ├─ build/build.mjs         # 零依赖构建脚本（仅用 node 内置模块）：同时产出油猴版与扩展版
+├─ scripts/release.mjs     # 一键升版本 + 改 README/CHANGELOG + 构建 + 自检（npm run release）
 ├─ tests/verify.mjs        # 发布前自检：产物存在、元数据/版本一致、无外链、语法检查
 ├─ dist/                   # 构建产物（已提交，可直接下载使用）
 │  ├─ starstudy-cx.user.js # ① 油猴版单文件 userscript
@@ -110,6 +112,40 @@ npm test               # 发布前自检：产物完整性 / 元数据与版本�
 - 函数声明在 IIFE 内提升，跨模块可直接调用；新增源码文件时记得在 `build/build.mjs` 的 `bodyParts()` 里按依赖顺序加入。
 - 版本号只改 `package.json` 的 `version`，重新构建即写入 `@version` / 扩展 `manifest.json` / 面板显示；同时更新 `CHANGELOG.md` 与 README 顶部徽章。
 - CI（`.github/workflows/ci.yml`）会在推送 / PR 时重新构建并运行 `npm test`，同时检查 `dist/` 是否已随源码更新。
+
+## 版本发布
+
+版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)：修 bug → `patch`，兼容的新功能 → `minor`，不兼容改动 → `major`。每次发布一个 `vX.Y.Z` 标签，GitHub Release 会自动生成两个安装包。
+
+```bash
+# 1) 改完 src/ 后，一条命令升版本并重新构建 + 自检
+npm run release -- patch        # 1.2.2 → 1.2.3；也可以用 minor / major 或直接写 1.3.0
+
+# 2) 编辑 CHANGELOG.md：把脚本插入的新版本小节（Added / Changed / Fixed）补完整
+#    （顺手检查 README 顶部的 version 徽章与文末“当前版本”，脚本会自动改）
+
+# 3) 提交、打标签、推送
+git add -A
+git commit -m "release: v1.2.3"
+git tag -a v1.2.3 -m "v1.2.3"
+git push origin main
+git push origin v1.2.3
+```
+
+`npm run release` 做了什么：升 `package.json` 的 `version` → 同步 README 徽章与“当前版本” → 在 `CHANGELOG.md` 顶部插入新版本小节骨架 → 重新构建 `dist/` → 运行 `npm test`；任何一步失败都会自动回滚非产物文件的改动并恢复旧产物。
+
+推送标签后 `.github/workflows/release.yml` 自动执行：重新构建 + 自检 → 把 `dist/extension/` 打成 `starstudy-cx-extension.zip` → 创建 GitHub Release（自动生成 Release Notes），并上传两个安装包：
+
+| Release 附件 | 用途 |
+|---|---|
+| `starstudy-cx.user.js` | 油猴版：拖进浏览器（Tampermonkey / Violentmonkey）即可安装 / 覆盖升级 |
+| `starstudy-cx-extension.zip` | 扩展版：解压后得到 `manifest.json + content.js + icons/`，在 `edge://extensions` 用“加载解压缩的扩展”选择该文件夹 |
+
+补充：
+
+- 只改文档/脚本（不改功能）时不需要升版本号，直接提交推送即可，`CI` 会照常校验。
+- 想让已装的油猴用户自动收到更新：在 `src/meta.json` 的 `extra` 里加 `// @updateURL` 与 `// @downloadURL` 指向 `https://raw.githubusercontent.com/<用户名>/starstudy-cx/main/dist/starstudy-cx.user.js`，并放宽 `tests/verify.mjs` 里的 URL 检查（默认把任何 URL 视为违规）。
+- 扩展版没有上架商店，用户更新靠重新下载 Release 里的 zip 并替换文件夹后在扩展页点“重新加载”。
 
 ## 注意事项
 
