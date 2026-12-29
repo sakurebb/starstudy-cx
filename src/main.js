@@ -48,9 +48,8 @@ if (url.endsWith('/mycourse/studentstudy')) {
     }).appendTo('.zt_logo').parent().width('auto');
 } else if (location.hostname == 'i.mooc.chaoxing.com') { } else if (url == '/exam-ans/exam/test') { };
 
-// 进入挂机页面时把面板切回“运行中”状态
+// 清理遗留的循环标记；面板状态文字由面板每秒轮询渲染（运行中 / 已暂停 / 告警）
 function switchToNormal() {
     clearInterval(setting.loop);
     delete setting.loop;
-    Panel.setStatus('正在自动执行相关任务，请喝杯茶耐心等待......', true);
 }

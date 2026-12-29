@@ -2,6 +2,26 @@
 
 本项目采用 [SemVer](https://semver.org/)；格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
 
+## [1.3.0] - 2026-12-30
+
+### Added
+- **可交互面板（P0-3 / P1-2）**：面板从只读状态升级为可交互控制台——
+  - 设置区开关：`自动切章 / 视频 / 音频 / 文档 / 图书 / 队列模式 / 倍速档位`，点击即生效，写入 `localStorage`（`st.settings.v1`）并广播给各 frame（`top.__stLiveSetting` + 每轮 `syncLiveSettings()`），对后续任务点生效，重启浏览器后保持；
+  - 操作按钮：`暂停 / 继续`（`top.__stPaused`，暂停期间不驱动新任务点、不自动切章）、`跳过本节`（`top.__stSkipRequest`，调度器约 1 秒内 `toNext()`）、`复制诊断`（汇总版本、运行时设置、队列状态、告警、cards 调度器快照含任务点结构，写入剪贴板）；
+  - 实时状态：状态文字区分 运行中 / 已暂停 / 告警（`data-warn` 红色高亮），另有实时倍速胶囊与任务点进度（完成 x/y）。
+- **倍速档位 `rateMode`**：`'menu'`（默认，播放器倍速菜单最大档，当前页面实测 2x）与 `'max'`（忽略菜单直接探测 `<video>` 上限，Edge 16x，平台风控风险高）；面板一键切换并显示实际生效倍速。
+- **卡滞看门狗 `stallTime`（默认 90 秒）**：视频 `currentTime` 长时间无进展 → 自动重载该 iframe（最多 3 次，之后停止并面板告警）；视频 `ended` 但任务点 15s 未标完成 → 面板提示等待平台；任务点脚本 30s 未就绪 → 面板告警；重载次数记入 `iframe.__stReloads` 与诊断信息。
+- **自动化测试（P1-1）**：新增 devDependency `jsdom@^31`；`tests/dom.test.mjs` 6 组场景——队列顺序推进（完成标记在 `.ans-job-icon` 自身 / 容器两种位置）、并行模式、暂停/恢复、看门狗重载告警、独立 iframe 兜底自启、整包面板交互（开关持久化、倍速档位、暂停/跳过/复制诊断、实时状态渲染、折叠、拖拽）；`npm test` = verify + DOM 测试；CI 与 Release 工作流增加 `npm ci` 并使用 Node 22；`scripts/release.mjs` 同步 `package-lock.json` 根版本并在发布校验中运行 DOM 测试；`engines.node` 提到 `>=22.22.2`。
+
+### Changed
+- `stopMouseout` 由“遍历页面每个元素逐个绑 mouseout”改为 `document` 单点捕获监听（带 `__stMouseoutStopped` 去重），降低大页面启动开销并覆盖动态新增节点。
+- `switchToNormal()` 不再直接写状态文字；面板状态由每秒轮询 `runtimeStatus()` 统一渲染。
+- 新增运行时设置 / 状态共享 API（`src/config.js`）：`loadSavedSettings / adoptLiveSettings / publishSettings / syncLiveSettings / runtimeStatus / publishStatus / noticeStatus`。
+- 文档：README 功能表、配置表（`rateMode`、`stallTime`）、测试与目录说明更新；`docs/preview.html` 由构建产物实际渲染重新导出（运行中 / 告警 / 已暂停 / 折叠四态）。
+
+### Fixed
+- 告警不再只进 console：看门狗、任务点脚本未就绪、已播完未标完成等都会在面板状态栏提示。
+
 ## [1.2.2] - 2026-12-29
 
 ### Fixed

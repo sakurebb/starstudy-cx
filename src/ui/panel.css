@@ -164,3 +164,32 @@
   #st-panel::before,#st-panel .st-spin,#st-panel .st-orb.is-busy{animation:none}
   #st-panel,#st-panel .st-fold svg{transition:none}
 }
+
+/* ---------- 可交互控制台：操作按钮 / 开关胶囊 / 告警 ---------- */
+#st-panel .st-actions{display:flex;gap:6px;margin-top:11px}
+#st-panel .st-btn{
+  flex:1;min-width:0;font:inherit;font-size:11px;line-height:26px;padding:0 6px;border-radius:10px;cursor:pointer;
+  color:#2c3262;background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.85);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 1px 2px rgba(35,52,140,.08);
+  transition:background .18s ease;
+}
+#st-panel .st-btn:hover{background:rgba(255,255,255,.85)}
+#st-panel .st-btn:active{transform:translateY(1px)}
+#st-panel .st-btn:focus-visible{outline:2px solid #5b7cfa;outline-offset:1px}
+#st-panel .st-btn.is-on{color:#fff;border-color:transparent;background:linear-gradient(135deg,#5b7cfa,#8b5cf6)}
+#st-panel .st-sec{margin-top:10px;font-size:11px;color:#6d7396}
+#st-panel button.st-chip{font-family:inherit;cursor:pointer}
+#st-panel button.st-chip:hover{background:rgba(255,255,255,.85)}
+#st-panel .st-chip.st-toggle.is-on{background:rgba(255,255,255,.8);color:#1f2547}
+#st-panel .st-chip.st-toggle.is-off{text-decoration:line-through}
+#st-panel[data-warn="1"] .st-status-text{color:#b3261e}
+
+@media (prefers-color-scheme: dark){
+  #st-panel .st-btn{color:#d5d8f2;background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18);box-shadow:none}
+  #st-panel .st-btn:hover{background:rgba(255,255,255,.2)}
+  #st-panel .st-btn.is-on{color:#fff;border-color:transparent;background:linear-gradient(135deg,#5b7cfa,#8b5cf6)}
+  #st-panel .st-sec{color:#9aa0c4}
+  #st-panel button.st-chip:hover{background:rgba(255,255,255,.2)}
+  #st-panel .st-chip.st-toggle.is-on{background:rgba(255,255,255,.14);color:#e3e6fb}
+  #st-panel[data-warn="1"] .st-status-text{color:#ff9e9e}
+}

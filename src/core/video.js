@@ -49,17 +49,22 @@ function applyMaxRate(vd) {
     vd.addEventListener('loadedmetadata', apply);
     vd.addEventListener('play', apply);
     setInterval(apply, 3000);
+    publishStatus({ rate: target, rateLimit: setting.rateLimit, rateMode: setting.rateMode });
     console.log('[StarStudy] 播放倍速已设为 ' + target + 'x');
 }
 
-// 取“该视频支持的最大倍速”：先看播放器倍速菜单里的最大档，菜单没有则探测 <video> 元素本身的上限
+// 取目标倍速：
+//  - rateMode 'menu'（默认）：先看播放器倍速菜单最大档（当前页面实测 2x），菜单没有档位时退回探测元素上限
+//  - rateMode 'max'：忽略菜单，直接探测 <video> 元素本身的上限（Edge/Chromium 通常 16x，平台风控风险高）
 function getMaxPlaybackRate(vd) {
-    var menuMax = 0;
-    $('.vjs-playback-rate .vjs-menu-item, .vjs-playback-rate li').each(function () {
-        var m = $(this).text().match(/(\d+(?:\.\d+)?)\s*[xX×倍]/);
-        if (m) menuMax = Math.max(menuMax, parseFloat(m[1]));
-    });
-    if (menuMax > 1) return menuMax;
+    if (setting.rateMode !== 'max') {
+        var menuMax = 0;
+        $('.vjs-playback-rate .vjs-menu-item, .vjs-playback-rate li').each(function () {
+            var m = $(this).text().match(/(\d+(?:\.\d+)?)\s*[xX×倍]/);
+            if (m) menuMax = Math.max(menuMax, parseFloat(m[1]));
+        });
+        if (menuMax > 1) return menuMax;
+    }
     // Chromium/Edge 会把 playbackRate 钳制在 [0.0625, 16]，按从高到低试，读回值一致即认为支持
     var probe = [16, 8, 4, 3, 2.5, 2, 1.5, 1.25], prev = vd.playbackRate;
     for (var i = 0; i < probe.length; i++) {
@@ -89,12 +94,12 @@ function skipQuestion() {
 }
 
 // 阻止 mouseout 冒泡，避免页面因鼠标移出/切屏而暂停播放
+// 用 document 级单一捕获监听（原实现给页面每个元素逐个挂钩，既慢又覆盖不到动态新增节点）
 function stopMouseout() {
     console.log('[StarStudy] 拦截 mouseout（防止切屏暂停）');
-    const elements = document.getElementsByTagName('*');
-    for (let i = 0; i < elements.length; i++) {
-        elements[i].addEventListener('mouseout', function (event) {
-            event.stopPropagation();
-        }, true);
-    }
+    if (document.__stMouseoutStopped) return;
+    document.__stMouseoutStopped = true;
+    document.addEventListener('mouseout', function (event) {
+        event.stopPropagation();
+    }, true);
 }

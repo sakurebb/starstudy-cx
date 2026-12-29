@@ -108,12 +108,18 @@ function sectionAllDone() {
 }
 
 // 本节调度器：每 1.2 秒按队列规则驱动任务点；每 setting.time 检查一次是否全部完成、是否切下一小节
+// 额外支持：面板暂停（top.__stPaused）、面板跳过本节（top.__stSkipRequest）、卡滞看门狗（setting.stallTime）
 function checkToNext() {
     _self.__stQueueActive = true;   // 告知各任务点 iframe：有调度器在，别自行开播
-    var lastSig = '', ticks = 0;
+    var lastSig = '', ticks = 0, lastStructure = '';
     var started = typeof WeakSet === 'function' ? new WeakSet() : null;
     var warned = typeof WeakSet === 'function' ? new WeakSet() : null;
     var described = typeof WeakSet === 'function' ? new WeakSet() : null;
+    var watch = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+    function isPaused() {
+        try { return !!(top && top.__stPaused); } catch (e) { return false; }
+    }
 
     function nodeBrief(n) {
         if (!n || n.nodeType !== 1) return '';
@@ -128,7 +134,8 @@ function checkToNext() {
         while (n && n.nodeType === 1 && i++ < 6) { chain.push(nodeBrief(n)); n = n.parentNode; }
         var prev = [], s = ifr.previousElementSibling;
         while (s && prev.length < 5) { prev.unshift(nodeBrief(s)); s = s.previousElementSibling; }
-        console.log('[StarStudy] 任务点结构：容器链 ' + chain.join(' ← ') + ' ｜ 前置兄弟 [' + prev.join(', ') + ']');
+        lastStructure = '容器链 ' + chain.join(' ← ') + ' ｜ 前置兄弟 [' + prev.join(', ') + ']';
+        console.log('[StarStudy] 任务点结构：' + lastStructure);
     }
 
     // 等待中的任务点状态快照（每 5 个 tick 打一次）：看它是不是已经播完、有没有被标记完成
@@ -155,9 +162,94 @@ function checkToNext() {
         console.log('[StarStudy] 诊断：待完成 ' + pendLen + ' 个，首个=' + jobLabel(ifr) + '，' + info);
     }
 
+    // 读取任务点 iframe 内的 video 元素（同源时可用）
+    function readVideo(ifr) {
+        try {
+            var fw = ifr.contentWindow;
+            if (!fw || !fw.document) return null;
+            return fw.document.querySelector('video');
+        } catch (e) { return null; }
+    }
+
+    // 卡滞看门狗：
+    //  - 任务点脚本长期未就绪（>30s）→ 面板告警提示
+    //  - 视频 currentTime 超过 stallTime 秒无进展 → 重新加载该 iframe（最多 3 次）
+    //  - 视频 ended 但任务点仍未标记完成（>15s）→ 面板告警等待平台响应
+    function watchdog(ifr) {
+        var limit = Number(setting.stallTime) || 0;
+        if (limit <= 0) return;
+        var now = Date.now();
+        var w = watch && watch.get(ifr);
+        if (!w) {
+            w = { ct: null, at: now, reloads: 0, endedAt: 0, endedWarned: false, hookAt: now, gaveUp: false };
+            if (watch) watch.set(ifr, w);
+        }
+        var hookReady = false;
+        try { hookReady = !!(ifr.contentWindow && typeof ifr.contentWindow.__stStartJob === 'function'); } catch (e) { }
+        if (!hookReady) {
+            if (now - w.hookAt > 30000) noticeStatus('任务点脚本超过 30 秒未就绪（' + jobLabel(ifr) + '），可能该类型暂未支持或加载失败', 'warn', 8000);
+            return;
+        }
+        if (jobLabel(ifr) !== 'video') return;
+        var v = readVideo(ifr);
+        if (!v) return;
+        var ct = Number(v.currentTime) || 0;
+        if (v.ended) {
+            if (jobIsFinished(ifr)) return;
+            if (!w.endedAt) w.endedAt = now;
+            if (!w.endedWarned && now - w.endedAt > 15000) {
+                w.endedWarned = true;
+                console.warn('[StarStudy] 视频已播放到结尾但任务点仍未标记完成，等待平台响应');
+                noticeStatus('视频已播完但任务点仍未标记完成，等待平台响应……', 'warn', 8000);
+            }
+            return;
+        }
+        w.endedAt = 0;
+        w.endedWarned = false;
+        if (w.ct === null) { w.ct = ct; w.at = now; return; }
+        if (Math.abs(ct - w.ct) >= 0.2) { w.ct = ct; w.at = now; return; }   // 有进展
+        if (now - w.at < limit * 1000) return;                               // 未超时
+        if (w.reloads >= 3) {
+            if (!w.gaveUp) {
+                w.gaveUp = true;
+                console.warn('[StarStudy] 任务点多次重载仍无播放进展，停止自动重试');
+                noticeStatus('任务点多次重试仍无播放进展，已停止自动重试，请手动检查页面', 'warn', 12000);
+            }
+            return;
+        }
+        w.reloads++;
+        try { ifr.__stReloads = w.reloads; } catch (e) { }
+        w.at = now;
+        w.ct = null;
+        w.endedAt = 0;
+        w.endedWarned = false;
+        console.warn('[StarStudy] 任务点超过 ' + limit + 's 无播放进展，重新加载 iframe（第 ' + w.reloads + '/3 次）');
+        noticeStatus('任务点超过 ' + limit + 's 无播放进展，已自动重新加载（第 ' + w.reloads + '/3 次）', 'warn', 8000);
+        try { ifr.contentWindow.location.reload(); } catch (e) { }
+    }
+
+    // 把队列状态挂到 cards 窗口上，供面板“复制诊断”读取
+    function publishDiag(all, pend) {
+        try {
+            var first = pend[0] || null;
+            _self.__stDiagInfo = {
+                total: all.length,
+                pending: pend.length,
+                labels: pend.map(jobLabel),
+                first: first ? jobLabel(first) : null,
+                hook: first ? !!(first.contentWindow && typeof first.contentWindow.__stStartJob === 'function') : null,
+                finishedEls: document.querySelectorAll('.ans-job-finished').length,
+                reloads: (first && first.__stReloads) || 0,
+                paused: isPaused(),
+                structure: lastStructure
+            };
+        } catch (e) { }
+    }
+
     function tick() {
         try {
             ticks++;
+            syncLiveSettings();
             var all = markedJobs(document);
             var pend = all.filter(function (ifr) { return !jobIsFinished(ifr); });
             var sig = pend.map(jobLabel).join(',');
@@ -165,6 +257,23 @@ function checkToNext() {
                 lastSig = sig;
                 console.log('[StarStudy] 任务点队列：共 ' + all.length + ' 个，待完成 ' + pend.length + ' 个' + (sig ? '（' + sig + '）' : ''));
             }
+            publishStatus({ queue: { total: all.length, pending: pend.length, labels: pend.map(jobLabel) } });
+
+            if (isPaused()) { publishDiag(all, pend); return; }
+
+            // 面板“跳过本节”：立即切到下一小节
+            var skipReq = false;
+            try {
+                skipReq = !!(top && top.__stSkipRequest);
+                if (skipReq) top.__stSkipRequest = 0;
+            } catch (e) { }
+            if (skipReq) {
+                console.log('[StarStudy] 面板请求跳过本节');
+                try { toNext(); } catch (e) { console.error('[StarStudy]', e); }
+                publishDiag(all, pend);
+                return;
+            }
+
             var targets = setting.queue ? pend.slice(0, 1) : pend;
             targets.forEach(function (ifr) {
                 describeJob(ifr);
@@ -182,7 +291,9 @@ function checkToNext() {
                     if (warned) warned.add(ifr);
                     console.warn('[StarStudy] ' + jobLabel(ifr) + ' 任务点脚本尚未就绪，稍后自动重试');
                 }
+                try { watchdog(ifr); } catch (e) { console.error('[StarStudy]', e); }
             });
+            publishDiag(all, pend);
             // 每 6 秒给“仍排在第一的未完成任务点”打一次状态快照，用于排查“已启动但未完成/未切换”
             if (pend.length && ticks % 5 === 0) diagnose(pend[0], pend.length);
         } catch (e) { console.error('[StarStudy]', e); }
@@ -191,7 +302,8 @@ function checkToNext() {
     tick();
     setInterval(tick, 1200);
     setInterval(function () {
-        if (setting.jump && sectionAllDone()) toNext();
+        if (!setting.jump || isPaused()) return;
+        if (sectionAllDone()) toNext();
     }, setting.time);
 }
 
@@ -230,6 +342,7 @@ function registerJobHook(fn, fallbackDelay) {
     _self.__stStartJob = function () {
         if (fired) return;
         fired = true;
+        syncLiveSettings();   // 采用面板里刚改过的最新设置
         try { fn(); } catch (e) { console.error('[StarStudy]', e); }
     };
     setTimeout(function () {

@@ -1,7 +1,7 @@
 # StarStudy 星课助手
 
 ![license](https://img.shields.io/badge/license-MIT-blue.svg)
-![version](https://img.shields.io/badge/version-1.2.2-informational.svg)
+![version](https://img.shields.io/badge/version-1.3.0-informational.svg)
 ![chromium](https://img.shields.io/badge/Chromium-%E2%89%A5111-4285F4.svg)
 
 面向 **超星学习通（chaoxing.com）** 的本地挂机工具，同时提供 **油猴脚本** 与 **Manifest V3 浏览器扩展** 两种形态（同一份源码构建）：自动完成视频 / 音频 / 文档 / 图书任务点，视频按支持的最大倍速播放，遇到章节测验 / 作业（work）任务点只跳过不做。**不含自动答题、自动勾选、自动提交**，不向任何第三方服务器发请求，无外部依赖。
@@ -14,12 +14,13 @@
 
 | 模块 | 说明 |
 |---|---|
-| 视频挂机 | 自动静音开播；按视频支持的最大倍速播放（优先播放器倍速菜单最大档，否则探测 `<video>` 上限，Edge/Chromium 通常为 16×）；倍速被播放器重置时自动补回 |
+| 视频挂机 | 自动静音开播；倍速档位可选：`菜单档`（默认，取播放器倍速菜单最大档，当前页面实测 2x）或 `极限档`（探测 `<video>` 上限，Edge/Chromium 通常 16×，平台风控风险高）；倍速被播放器重置时自动补回，实际倍速实时显示在面板 |
 | 音频 / 文档 / 图书 | 按原有任务点逻辑自动完成 |
 | 任务点队列 | 由 `knowledge/cards` 页的调度器统一驱动：每 1.2s 用原生 DOM 统计未完成任务点 iframe，队列模式下只启动文档顺序第一个（经 `iframe.contentWindow.__stStartJob()` 钩子），完成后自动启动下一个；并行模式启动全部；全部完成后自动切下一小节 |
 | 跳过 work 任务点 | 章节测验 / 作业（`iframe[src*="/work/index.html"]`）不在任务点队列中，脚本不进入答题页、不填写、不提交；视频照常播放 |
 | 防暂停 | 拦截 `mouseout` 阻止切屏暂停；屏蔽视频内弹题（`richvideo/initdatawithviewerV2` 响应置空） |
-| 面板 | 液态玻璃风格悬浮面板，显示运行状态与当前配置胶囊，可拖拽、可折叠，位置与折叠状态本地记忆，跟随系统深色模式 |
+| 面板（可交互控制台） | 液态玻璃风格悬浮面板：运行状态（运行中 / 已暂停 / 告警）、实时倍速与任务点进度、`暂停 / 继续`、`跳过本节`、`复制诊断`；设置区可点选切换 `自动切章 / 视频 / 音频 / 文档 / 图书 / 队列模式 / 倍速档位`（立即生效并持久化到 localStorage，对后续任务点生效）；可拖拽、可折叠，位置与折叠状态本地记忆，跟随系统深色模式 |
+| 卡滞看门狗 | `stallTime`（默认 90 秒）：视频 `currentTime` 长时间无进展自动重新加载该 iframe（最多 3 次）；视频已播完但任务点未标完成、任务点脚本长时间未就绪时在面板告警；面板可一键复制诊断信息（含队列状态、任务点结构、运行时设置） |
 
 ## 安装
 
@@ -49,7 +50,9 @@
 
 ## 配置
 
-打开 `dist/starstudy-cx.user.js`（或 `src/config.js` 后重新构建），修改文件顶部的 `setting`，保存并刷新学习页生效。
+修改 `src/config.js`（或安装后直接改 `dist/starstudy-cx.user.js` 顶部的 `setting`）后重新构建 / 刷新学习页生效。
+
+其中 `jump / video / audio / docs / book / queue / rateMax / rateMode` 这几项**可在面板里直接点选切换**（立即生效、写入 `localStorage` 的 `st.settings.v1`，重启浏览器后保持；想恢复默认删掉该键或点回原值）；其余项仍改源码后重建。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -61,6 +64,8 @@
 | `queue` | `1` | 队列模式：任务点逐一完成；0 = 同页并行 |
 | `rateMax` | `1` | 视频最大倍速总开关 |
 | `rateLimit` | `0` | 倍速上限；0 = 不限制，建议稳妥时填 `2` |
+| `rateMode` | `'menu'` | 倍速档位：`menu` = 播放器菜单最大档（2x，稳）；`max` = 探测 `<video>` 上限（16x，风险高） |
+| `stallTime` | `90` | 卡滞看门狗阈值（秒）：播放无进展超过该值自动重载该任务点 iframe，最多 3 次；0 = 关闭 |
 | `review` | `0` | 复习模式：已完成的视频也完整挂时长 |
 | `read` | `'10'` | 课程阅读挂机时长（分钟） |
 | `total` | `1` | 在学习进度页顶部显示章节统计链接 |
@@ -90,7 +95,10 @@
 │  └─ main.js              # 入口分派（按页面类型）+ switchToNormal
 ├─ build/build.mjs         # 零依赖构建脚本（仅用 node 内置模块）：同时产出油猴版与扩展版
 ├─ scripts/release.mjs     # 一键升版本 + 改 README/CHANGELOG + 构建 + 自检（npm run release）
-├─ tests/verify.mjs        # 发布前自检：产物存在、元数据/版本一致、无外链、语法检查
+├─ tests/
+│  ├─ verify.mjs           # 发布前自检：产物存在、元数据/版本一致、无外链、语法检查（零依赖）
+│  └─ dom.test.mjs         # jsdom 行为测试：队列顺序/并行/暂停/看门狗/兜底自启/面板交互（devDependency: jsdom）
+├─ package-lock.json       # lockfile（仅测试依赖 jsdom；构建与运行时零依赖）
 ├─ dist/                   # 构建产物（已提交，可直接下载使用）
 │  ├─ starstudy-cx.user.js # ① 油猴版单文件 userscript
 │  └─ extension/           # ② MV3 扩展（manifest.json + content.js + icons/）
@@ -101,12 +109,13 @@
 ## 开发与构建
 
 ```bash
+npm ci                 # 仅首次 / CI：安装 devDependencies（jsdom，用于 DOM 行为测试）
 node build/build.mjs   # 或 npm run build → 同时产出 dist/starstudy-cx.user.js 与 dist/extension/
 npm run check          # 两个产物的语法自检（node --check）
-npm test               # 发布前自检：产物完整性 / 元数据与版本一致 / 无外链 / 语法
+npm test               # verify（产物/元数据/版本/无外链/语法）+ jsdom DOM 行为测试（6 组场景）
 ```
 
-- 零依赖：不需要 `npm install`，有 Node（≥ 18）即可构建与自检。
+- 运行时与构建仍然零依赖：`build/build.mjs` 只用 Node 内置模块；`jsdom` 只是 devDependency，仅测试需要。需要 Node ≥ 22.22（jsdom 31 的要求）。
 - 两个产物共用同一份 `src/` 与版本号：油猴版带 `==UserScript==` 头；扩展版为同构的单个 `content.js`（IIFE 内自建 `unsafeWindow = window` 与 `GM_info`），由 `manifest.json` 以 `world: "MAIN"` 注入。
 - 源码按固定顺序拼进同一个 IIFE（`'use strict'` 下）：`config → env → vendor/jquery → runtime → jobs → video → reading → panel → main`。
 - 函数声明在 IIFE 内提升，跨模块可直接调用；新增源码文件时记得在 `build/build.mjs` 的 `bodyParts()` 里按依赖顺序加入。
@@ -160,7 +169,7 @@ git push origin v1.2.3
 
 ## 版本记录
 
-见 [CHANGELOG.md](./CHANGELOG.md)。当前版本：**v1.2.2**。
+见 [CHANGELOG.md](./CHANGELOG.md)。当前版本：**v1.3.0**。
 
 ## 致谢与许可
 

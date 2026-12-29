@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StarStudy 星课助手
 // @namespace    starstudy.cx
-// @version      1.2.2
+// @version      1.3.0
 // @description  StarStudy 星课助手（本地版）：超星学习通视频/音频/文档/图书任务点自动挂机，视频按支持的最大倍速播放，work 测验/作业任务点仅跳过不做；不含自动答题与自动提交，无外部依赖。
 // @author       StarStudy (forked from Muketool; original by wyn665817)
 // @match        *://*.chaoxing.com/*
@@ -21,6 +21,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 // StarStudy 星课助手 · 默认配置
 // 0 = 关闭，1 = 开启；修改后刷新（或重新打开）网课页面才会生效。
+// 面板里可实时切换的项（RUNTIME_SETTING_KEYS）改的是本地存储里的覆盖值，不改源码。
 ///////////////////////////////////////////////////////////////////////////////
 var setting = {
     // ============ 通用 ============
@@ -46,10 +47,15 @@ var setting = {
     queue: 1,
 
     // ============ 视频播放 ============
-    // 视频按“视频支持的最大倍速”播放（优先播放器倍速菜单最大档，否则探测 <video> 上限）
+    // 视频最大倍速总开关
     rateMax: 1,
     // 倍速上限：0 表示不额外限制（直接用探测到的最大值）；想要稳一点可填 2
     rateLimit: 0,
+    // 倍速档位：'menu' = 取播放器倍速菜单的最大档（当前页面实测 2x，较稳）
+    //           'max'  = 直接探测 <video> 元素上限（Edge/Chromium 通常 16x，平台风控风险高）
+    rateMode: 'menu',
+    // 卡滞看门狗：当前任务点播放无进展超过该秒数就自动重新加载一次，最多 3 次；0 = 关闭
+    stallTime: 90,
     // 复习模式：完整挂机视频(音频)时长，包括任务点已完成的视频/音频
     review: 0,
 
@@ -59,6 +65,81 @@ var setting = {
     // 在学习进度页面上方显示章节统计数据
     total: 1,
 };
+
+// 面板可实时切换的键（也会被持久化到 localStorage；rateLimit 等数值项仍改源码）
+var RUNTIME_SETTING_KEYS = ['jump', 'video', 'audio', 'docs', 'book', 'queue', 'rateMax', 'rateMode'];
+var SETTING_STORE_KEY = 'st.settings.v1';
+
+function pickRuntimeSettings() {
+    var out = {};
+    RUNTIME_SETTING_KEYS.forEach(function (k) { out[k] = setting[k]; });
+    return out;
+}
+
+// 读取本地保存的覆盖值（每个 frame 启动时执行）
+function loadSavedSettings() {
+    try {
+        var raw = _self.localStorage && _self.localStorage.getItem(SETTING_STORE_KEY);
+        if (!raw) return;
+        var saved = JSON.parse(raw) || {};
+        RUNTIME_SETTING_KEYS.forEach(function (k) {
+            if (typeof saved[k] !== 'undefined') setting[k] = saved[k];
+        });
+    } catch (e) { }
+}
+
+// 子 frame 启动时，若 top 窗口已有实时设置（面板改过），以 top 为准
+function adoptLiveSettings() {
+    try {
+        if (top && top !== _self && top.__stLiveSetting) {
+            RUNTIME_SETTING_KEYS.forEach(function (k) {
+                if (typeof top.__stLiveSetting[k] !== 'undefined') setting[k] = top.__stLiveSetting[k];
+            });
+        }
+    } catch (e) { }
+}
+
+// 面板修改设置后调用：更新本地 + 广播给各 frame（top 窗口共享对象）+ 持久化
+function publishSettings() {
+    try { if (top) top.__stLiveSetting = pickRuntimeSettings(); } catch (e) { }
+    try {
+        _self.localStorage && _self.localStorage.setItem(SETTING_STORE_KEY, JSON.stringify(pickRuntimeSettings()));
+    } catch (e) { }
+}
+
+// 调度器等长驻逻辑每轮调用：把面板刚改的值同步进来
+function syncLiveSettings() {
+    try {
+        if (top && top !== _self && top.__stLiveSetting) {
+            RUNTIME_SETTING_KEYS.forEach(function (k) {
+                if (typeof top.__stLiveSetting[k] !== 'undefined') setting[k] = top.__stLiveSetting[k];
+            });
+        }
+    } catch (e) { }
+}
+
+// ============ 运行时状态共享（挂在 top 窗口，面板读取显示，调度器 / 视频 frame 写入） ============
+function runtimeStatus() {
+    try {
+        if (top) {
+            if (!top.__stRuntimeStatus) top.__stRuntimeStatus = {};
+            return top.__stRuntimeStatus;
+        }
+    } catch (e) { }
+    return {};
+}
+
+function publishStatus(patch) {
+    var s = runtimeStatus();
+    for (var k in patch) {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) s[k] = patch[k];
+    }
+}
+
+// 一次性告警 / 提示，面板会在 ttl 毫秒内优先显示它
+function noticeStatus(text, level, ttl) {
+    publishStatus({ notice: { text: text, level: level || 'info', until: Date.now() + (ttl || 8000) } });
+}
 
 // ---------- core/env ----------
 // 运行环境：拿到真实的页面 window，并定位到顶部学习页窗口（top）
@@ -96,6 +177,13 @@ if (location.href.indexOf('mooc2=1') != -1) {
     location.href = location.href.replace('mooc2=1', 'mooc2=0');
 }
 _self.alert = console.log;
+
+// 运行时设置：读取本地保存的面板覆盖值；子 frame 再从 top 窗口同步面板刚改的实时设置
+loadSavedSettings();
+adoptLiveSettings();
+if (top === _self) {
+    try { top.__stLiveSetting = pickRuntimeSettings(); } catch (e) { }
+}
 
 // 说明：任务点队列改由 knowledge/cards 页的调度器统一驱动（见 core/jobs.js），
 // 任务点 iframe 只需注册启动钩子，不再在 runtime 里组装 setting.job 选择器。
@@ -211,12 +299,18 @@ function sectionAllDone() {
 }
 
 // 本节调度器：每 1.2 秒按队列规则驱动任务点；每 setting.time 检查一次是否全部完成、是否切下一小节
+// 额外支持：面板暂停（top.__stPaused）、面板跳过本节（top.__stSkipRequest）、卡滞看门狗（setting.stallTime）
 function checkToNext() {
     _self.__stQueueActive = true;   // 告知各任务点 iframe：有调度器在，别自行开播
-    var lastSig = '', ticks = 0;
+    var lastSig = '', ticks = 0, lastStructure = '';
     var started = typeof WeakSet === 'function' ? new WeakSet() : null;
     var warned = typeof WeakSet === 'function' ? new WeakSet() : null;
     var described = typeof WeakSet === 'function' ? new WeakSet() : null;
+    var watch = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+    function isPaused() {
+        try { return !!(top && top.__stPaused); } catch (e) { return false; }
+    }
 
     function nodeBrief(n) {
         if (!n || n.nodeType !== 1) return '';
@@ -231,7 +325,8 @@ function checkToNext() {
         while (n && n.nodeType === 1 && i++ < 6) { chain.push(nodeBrief(n)); n = n.parentNode; }
         var prev = [], s = ifr.previousElementSibling;
         while (s && prev.length < 5) { prev.unshift(nodeBrief(s)); s = s.previousElementSibling; }
-        console.log('[StarStudy] 任务点结构：容器链 ' + chain.join(' ← ') + ' ｜ 前置兄弟 [' + prev.join(', ') + ']');
+        lastStructure = '容器链 ' + chain.join(' ← ') + ' ｜ 前置兄弟 [' + prev.join(', ') + ']';
+        console.log('[StarStudy] 任务点结构：' + lastStructure);
     }
 
     // 等待中的任务点状态快照（每 5 个 tick 打一次）：看它是不是已经播完、有没有被标记完成
@@ -258,9 +353,94 @@ function checkToNext() {
         console.log('[StarStudy] 诊断：待完成 ' + pendLen + ' 个，首个=' + jobLabel(ifr) + '，' + info);
     }
 
+    // 读取任务点 iframe 内的 video 元素（同源时可用）
+    function readVideo(ifr) {
+        try {
+            var fw = ifr.contentWindow;
+            if (!fw || !fw.document) return null;
+            return fw.document.querySelector('video');
+        } catch (e) { return null; }
+    }
+
+    // 卡滞看门狗：
+    //  - 任务点脚本长期未就绪（>30s）→ 面板告警提示
+    //  - 视频 currentTime 超过 stallTime 秒无进展 → 重新加载该 iframe（最多 3 次）
+    //  - 视频 ended 但任务点仍未标记完成（>15s）→ 面板告警等待平台响应
+    function watchdog(ifr) {
+        var limit = Number(setting.stallTime) || 0;
+        if (limit <= 0) return;
+        var now = Date.now();
+        var w = watch && watch.get(ifr);
+        if (!w) {
+            w = { ct: null, at: now, reloads: 0, endedAt: 0, endedWarned: false, hookAt: now, gaveUp: false };
+            if (watch) watch.set(ifr, w);
+        }
+        var hookReady = false;
+        try { hookReady = !!(ifr.contentWindow && typeof ifr.contentWindow.__stStartJob === 'function'); } catch (e) { }
+        if (!hookReady) {
+            if (now - w.hookAt > 30000) noticeStatus('任务点脚本超过 30 秒未就绪（' + jobLabel(ifr) + '），可能该类型暂未支持或加载失败', 'warn', 8000);
+            return;
+        }
+        if (jobLabel(ifr) !== 'video') return;
+        var v = readVideo(ifr);
+        if (!v) return;
+        var ct = Number(v.currentTime) || 0;
+        if (v.ended) {
+            if (jobIsFinished(ifr)) return;
+            if (!w.endedAt) w.endedAt = now;
+            if (!w.endedWarned && now - w.endedAt > 15000) {
+                w.endedWarned = true;
+                console.warn('[StarStudy] 视频已播放到结尾但任务点仍未标记完成，等待平台响应');
+                noticeStatus('视频已播完但任务点仍未标记完成，等待平台响应……', 'warn', 8000);
+            }
+            return;
+        }
+        w.endedAt = 0;
+        w.endedWarned = false;
+        if (w.ct === null) { w.ct = ct; w.at = now; return; }
+        if (Math.abs(ct - w.ct) >= 0.2) { w.ct = ct; w.at = now; return; }   // 有进展
+        if (now - w.at < limit * 1000) return;                               // 未超时
+        if (w.reloads >= 3) {
+            if (!w.gaveUp) {
+                w.gaveUp = true;
+                console.warn('[StarStudy] 任务点多次重载仍无播放进展，停止自动重试');
+                noticeStatus('任务点多次重试仍无播放进展，已停止自动重试，请手动检查页面', 'warn', 12000);
+            }
+            return;
+        }
+        w.reloads++;
+        try { ifr.__stReloads = w.reloads; } catch (e) { }
+        w.at = now;
+        w.ct = null;
+        w.endedAt = 0;
+        w.endedWarned = false;
+        console.warn('[StarStudy] 任务点超过 ' + limit + 's 无播放进展，重新加载 iframe（第 ' + w.reloads + '/3 次）');
+        noticeStatus('任务点超过 ' + limit + 's 无播放进展，已自动重新加载（第 ' + w.reloads + '/3 次）', 'warn', 8000);
+        try { ifr.contentWindow.location.reload(); } catch (e) { }
+    }
+
+    // 把队列状态挂到 cards 窗口上，供面板“复制诊断”读取
+    function publishDiag(all, pend) {
+        try {
+            var first = pend[0] || null;
+            _self.__stDiagInfo = {
+                total: all.length,
+                pending: pend.length,
+                labels: pend.map(jobLabel),
+                first: first ? jobLabel(first) : null,
+                hook: first ? !!(first.contentWindow && typeof first.contentWindow.__stStartJob === 'function') : null,
+                finishedEls: document.querySelectorAll('.ans-job-finished').length,
+                reloads: (first && first.__stReloads) || 0,
+                paused: isPaused(),
+                structure: lastStructure
+            };
+        } catch (e) { }
+    }
+
     function tick() {
         try {
             ticks++;
+            syncLiveSettings();
             var all = markedJobs(document);
             var pend = all.filter(function (ifr) { return !jobIsFinished(ifr); });
             var sig = pend.map(jobLabel).join(',');
@@ -268,6 +448,23 @@ function checkToNext() {
                 lastSig = sig;
                 console.log('[StarStudy] 任务点队列：共 ' + all.length + ' 个，待完成 ' + pend.length + ' 个' + (sig ? '（' + sig + '）' : ''));
             }
+            publishStatus({ queue: { total: all.length, pending: pend.length, labels: pend.map(jobLabel) } });
+
+            if (isPaused()) { publishDiag(all, pend); return; }
+
+            // 面板“跳过本节”：立即切到下一小节
+            var skipReq = false;
+            try {
+                skipReq = !!(top && top.__stSkipRequest);
+                if (skipReq) top.__stSkipRequest = 0;
+            } catch (e) { }
+            if (skipReq) {
+                console.log('[StarStudy] 面板请求跳过本节');
+                try { toNext(); } catch (e) { console.error('[StarStudy]', e); }
+                publishDiag(all, pend);
+                return;
+            }
+
             var targets = setting.queue ? pend.slice(0, 1) : pend;
             targets.forEach(function (ifr) {
                 describeJob(ifr);
@@ -285,7 +482,9 @@ function checkToNext() {
                     if (warned) warned.add(ifr);
                     console.warn('[StarStudy] ' + jobLabel(ifr) + ' 任务点脚本尚未就绪，稍后自动重试');
                 }
+                try { watchdog(ifr); } catch (e) { console.error('[StarStudy]', e); }
             });
+            publishDiag(all, pend);
             // 每 6 秒给“仍排在第一的未完成任务点”打一次状态快照，用于排查“已启动但未完成/未切换”
             if (pend.length && ticks % 5 === 0) diagnose(pend[0], pend.length);
         } catch (e) { console.error('[StarStudy]', e); }
@@ -294,7 +493,8 @@ function checkToNext() {
     tick();
     setInterval(tick, 1200);
     setInterval(function () {
-        if (setting.jump && sectionAllDone()) toNext();
+        if (!setting.jump || isPaused()) return;
+        if (sectionAllDone()) toNext();
     }, setting.time);
 }
 
@@ -333,6 +533,7 @@ function registerJobHook(fn, fallbackDelay) {
     _self.__stStartJob = function () {
         if (fired) return;
         fired = true;
+        syncLiveSettings();   // 采用面板里刚改过的最新设置
         try { fn(); } catch (e) { console.error('[StarStudy]', e); }
     };
     setTimeout(function () {
@@ -392,17 +593,22 @@ function applyMaxRate(vd) {
     vd.addEventListener('loadedmetadata', apply);
     vd.addEventListener('play', apply);
     setInterval(apply, 3000);
+    publishStatus({ rate: target, rateLimit: setting.rateLimit, rateMode: setting.rateMode });
     console.log('[StarStudy] 播放倍速已设为 ' + target + 'x');
 }
 
-// 取“该视频支持的最大倍速”：先看播放器倍速菜单里的最大档，菜单没有则探测 <video> 元素本身的上限
+// 取目标倍速：
+//  - rateMode 'menu'（默认）：先看播放器倍速菜单最大档（当前页面实测 2x），菜单没有档位时退回探测元素上限
+//  - rateMode 'max'：忽略菜单，直接探测 <video> 元素本身的上限（Edge/Chromium 通常 16x，平台风控风险高）
 function getMaxPlaybackRate(vd) {
-    var menuMax = 0;
-    $('.vjs-playback-rate .vjs-menu-item, .vjs-playback-rate li').each(function () {
-        var m = $(this).text().match(/(\d+(?:\.\d+)?)\s*[xX×倍]/);
-        if (m) menuMax = Math.max(menuMax, parseFloat(m[1]));
-    });
-    if (menuMax > 1) return menuMax;
+    if (setting.rateMode !== 'max') {
+        var menuMax = 0;
+        $('.vjs-playback-rate .vjs-menu-item, .vjs-playback-rate li').each(function () {
+            var m = $(this).text().match(/(\d+(?:\.\d+)?)\s*[xX×倍]/);
+            if (m) menuMax = Math.max(menuMax, parseFloat(m[1]));
+        });
+        if (menuMax > 1) return menuMax;
+    }
     // Chromium/Edge 会把 playbackRate 钳制在 [0.0625, 16]，按从高到低试，读回值一致即认为支持
     var probe = [16, 8, 4, 3, 2.5, 2, 1.5, 1.25], prev = vd.playbackRate;
     for (var i = 0; i < probe.length; i++) {
@@ -432,14 +638,14 @@ function skipQuestion() {
 }
 
 // 阻止 mouseout 冒泡，避免页面因鼠标移出/切屏而暂停播放
+// 用 document 级单一捕获监听（原实现给页面每个元素逐个挂钩，既慢又覆盖不到动态新增节点）
 function stopMouseout() {
     console.log('[StarStudy] 拦截 mouseout（防止切屏暂停）');
-    const elements = document.getElementsByTagName('*');
-    for (let i = 0; i < elements.length; i++) {
-        elements[i].addEventListener('mouseout', function (event) {
-            event.stopPropagation();
-        }, true);
-    }
+    if (document.__stMouseoutStopped) return;
+    document.__stMouseoutStopped = true;
+    document.addEventListener('mouseout', function (event) {
+        event.stopPropagation();
+    }, true);
 }
 
 // ---------- core/reading ----------
@@ -455,9 +661,20 @@ function autoRead() {
 }
 
 // ---------- ui/panel ----------
-// 液态玻璃面板：挂载 / 状态更新 / 折叠 / 拖拽 / 位置记忆（原生 DOM，不依赖 jQuery）
-var PANEL_CSS = "/* ============================================================\n   StarStudy 星课助手 · 液态玻璃面板\n   纯 CSS、无外部字体与图片；颜色/动效全部内联定义\n   ============================================================ */\n#st-panel{\n  --st-ink:#171935;\n  --st-ink-soft:#6d7396;\n  --st-accent:#5b7cfa;\n  --st-accent-2:#8b5cf6;\n  --st-accent-3:#38bdf8;\n  position:fixed;\n  top:28px;\n  left:12px;\n  width:352px;\n  max-width:calc(100vw - 24px);\n  z-index:2147483000;\n  box-sizing:border-box;\n  color:var(--st-ink);\n  font:13px/20px \"PingFang SC\",\"Microsoft YaHei\",\"Noto Sans SC\",system-ui,-apple-system,\"Segoe UI\",Arial,sans-serif;\n  text-align:left;\n  border-radius:22px;\n  overflow:hidden;\n  isolation:isolate;\n  background:linear-gradient(150deg,rgba(255,255,255,.78),rgba(255,255,255,.5) 55%,rgba(238,243,255,.56));\n  -webkit-backdrop-filter:blur(22px) saturate(180%);\n  backdrop-filter:blur(22px) saturate(180%);\n  border:1px solid rgba(255,255,255,.75);\n  box-shadow:0 18px 44px -12px rgba(35,52,140,.35),0 2px 8px rgba(35,52,140,.10),inset 0 1px 0 rgba(255,255,255,.95),inset 0 -1px 0 rgba(255,255,255,.4);\n  transition:width .24s ease,border-radius .24s ease;\n}\n#st-panel *,#st-panel *::before,#st-panel *::after{box-sizing:border-box}\n\n/* 液态高光：两块缓慢漂移的色晕，位于内容之下 */\n#st-panel::before{\n  content:\"\";\n  position:absolute;\n  left:-20%;right:-20%;top:-45%;height:130%;\n  z-index:-1;\n  pointer-events:none;\n  background:\n    radial-gradient(ellipse 55% 52% at 16% 0%,rgba(139,92,246,.26),transparent 62%),\n    radial-gradient(ellipse 48% 48% at 90% 16%,rgba(56,189,248,.22),transparent 62%),\n    radial-gradient(ellipse 40% 40% at 45% 100%,rgba(91,124,250,.14),transparent 70%);\n  animation:st-drift 14s ease-in-out infinite alternate;\n}\n/* 顶边镜面高光 */\n#st-panel::after{\n  content:\"\";\n  position:absolute;\n  left:12px;right:12px;top:0;height:1px;\n  z-index:2;\n  pointer-events:none;\n  background:linear-gradient(90deg,transparent,rgba(255,255,255,.95),transparent);\n}\n@keyframes st-drift{\n  from{transform:translate3d(-3%,0,0) scale(1)}\n  to{transform:translate3d(3%,3%,0) scale(1.05)}\n}\n@keyframes st-rot{to{transform:rotate(360deg)}}\n@keyframes st-breathe{0%,100%{transform:scale(1);filter:saturate(1)}50%{transform:scale(1.07);filter:saturate(1.3)}}\n\n/* ---------- 标题栏（拖拽区） ---------- */\n#st-panel .st-head{\n  display:flex;align-items:center;gap:8px;\n  padding:12px 14px 10px;\n  cursor:grab;\n  user-select:none;-webkit-user-select:none;\n}\n#st-panel .st-head:active{cursor:grabbing}\n#st-panel .st-orb{\n  flex:none;width:22px;height:22px;border-radius:50%;\n  background:conic-gradient(from 210deg,#5b7cfa,#8b5cf6,#38bdf8,#5b7cfa);\n  box-shadow:inset 0 2px 3px rgba(255,255,255,.8),inset 0 -2px 3px rgba(40,50,140,.28),0 3px 8px rgba(91,124,250,.42);\n}\n#st-panel .st-orb.is-busy{animation:st-breathe 1.7s ease-in-out infinite}\n#st-panel .st-name{font-size:14px;font-weight:700;letter-spacing:.2px;color:var(--st-ink);white-space:nowrap}\n#st-panel .st-ver{\n  font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;white-space:nowrap;\n  color:#454d7e;background:rgba(255,255,255,.6);border:1px solid rgba(255,255,255,.9);\n  box-shadow:inset 0 1px 0 rgba(255,255,255,.9);\n}\n#st-panel .st-fold{\n  margin-left:auto;flex:none;display:flex;align-items:center;justify-content:center;\n  width:26px;height:26px;padding:0;border-radius:50%;\n  border:1px solid rgba(255,255,255,.85);\n  background:rgba(255,255,255,.5);\n  color:#3d466f;cursor:pointer;\n  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 1px 3px rgba(35,52,140,.12);\n  transition:background .18s ease;\n}\n#st-panel .st-fold:hover{background:rgba(255,255,255,.85)}\n#st-panel .st-fold:focus-visible{outline:2px solid var(--st-accent);outline-offset:1px}\n#st-panel .st-fold svg{width:12px;height:12px;display:block;transition:transform .22s ease}\n\n/* ---------- 折叠态 ---------- */\n#st-panel.is-collapsed{width:258px}\n#st-panel.is-collapsed .st-head{padding:10px 12px}\n#st-panel.is-collapsed .st-body{display:none}\n#st-panel.is-collapsed .st-fold svg{transform:rotate(180deg)}\n\n/* ---------- 状态区 ---------- */\n#st-panel .st-body{padding:0 14px 14px}\n#st-panel .st-status{display:flex;align-items:flex-start;gap:8px}\n#st-panel .st-spin{\n  display:none;flex:none;width:12px;height:12px;margin-top:4px;border-radius:50%;\n  border:2px solid rgba(91,124,250,.25);border-top-color:var(--st-accent);\n  animation:st-rot .85s linear infinite;\n}\n#st-panel .st-dot{\n  display:none;flex:none;width:8px;height:8px;margin-top:6px;border-radius:50%;\n  background:linear-gradient(135deg,var(--st-accent),var(--st-accent-2));\n  box-shadow:0 0 0 3px rgba(91,124,250,.15);\n}\n#st-panel[data-spin=\"1\"] .st-spin{display:block}\n#st-panel[data-spin=\"0\"] .st-dot{display:block}\n#st-panel .st-status-text{font-size:13px;font-weight:600;line-height:20px;color:#191b3a;word-break:break-word}\n\n/* ---------- 配置胶囊 ---------- */\n#st-panel .st-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}\n#st-panel .st-chip{\n  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;\n  font-size:11px;line-height:19px;padding:0 9px;border-radius:999px;\n  color:#39406b;background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.9);\n  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 1px 2px rgba(35,52,140,.07);\n}\n#st-panel .st-chip::before{content:\"\";width:5px;height:5px;border-radius:50%;background:var(--st-accent);flex:none}\n#st-panel .st-chip.is-off{color:#8b90ad;opacity:.72}\n#st-panel .st-chip.is-off::before{background:#a7abc4}\n#st-panel .st-chip.is-accent{\n  color:#fff;border-color:transparent;\n  background:linear-gradient(135deg,var(--st-accent),var(--st-accent-2));\n  box-shadow:0 3px 8px rgba(99,102,241,.35),inset 0 1px 0 rgba(255,255,255,.35);\n}\n#st-panel .st-chip.is-accent::before{background:#fff}\n\n/* ---------- 底部说明 ---------- */\n#st-panel .st-foot{\n  margin-top:10px;padding-top:9px;\n  border-top:1px solid rgba(125,140,200,.2);\n  font-size:11px;line-height:17px;color:var(--st-ink-soft);\n}\n\n/* ---------- 深色页面适配 ---------- */\n@media (prefers-color-scheme: dark){\n  #st-panel{\n    color:#e9ebfa;\n    background:linear-gradient(150deg,rgba(28,30,58,.8),rgba(24,26,50,.58) 55%,rgba(36,32,74,.6));\n    border-color:rgba(255,255,255,.18);\n    box-shadow:0 18px 44px -12px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.22);\n  }\n  #st-panel .st-name{color:#f2f3ff}\n  #st-panel .st-status-text{color:#eef0ff}\n  #st-panel .st-ver{color:#c9cdf2;background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.2);box-shadow:none}\n  #st-panel .st-fold{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.22);color:#d9dcf6;box-shadow:none}\n  #st-panel .st-fold:hover{background:rgba(255,255,255,.2)}\n  #st-panel .st-chip{color:#d5d8f2;background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18);box-shadow:none}\n  #st-panel .st-chip.is-off{color:#8a8fb3}\n  #st-panel .st-chip.is-accent{color:#fff;border-color:transparent;background:linear-gradient(135deg,#5b7cfa,#8b5cf6)}\n  #st-panel .st-foot{color:#9aa0c4;border-top-color:rgba(255,255,255,.12)}\n}\n\n/* ---------- 减少动效 ---------- */\n@media (prefers-reduced-motion: reduce){\n  #st-panel::before,#st-panel .st-spin,#st-panel .st-orb.is-busy{animation:none}\n  #st-panel,#st-panel .st-fold svg{transition:none}\n}";
+// 液态玻璃面板（原生 DOM）：状态 / 实时进度 / 可交互控制台 / 折叠 / 拖拽 / 位置记忆
+// 面板挂在学习页（top 窗口）；调度器与视频 frame 通过 runtimeStatus（config.js）把状态写到这里展示
+var PANEL_CSS = "/* ============================================================\n   StarStudy 星课助手 · 液态玻璃面板\n   纯 CSS、无外部字体与图片；颜色/动效全部内联定义\n   ============================================================ */\n#st-panel{\n  --st-ink:#171935;\n  --st-ink-soft:#6d7396;\n  --st-accent:#5b7cfa;\n  --st-accent-2:#8b5cf6;\n  --st-accent-3:#38bdf8;\n  position:fixed;\n  top:28px;\n  left:12px;\n  width:352px;\n  max-width:calc(100vw - 24px);\n  z-index:2147483000;\n  box-sizing:border-box;\n  color:var(--st-ink);\n  font:13px/20px \"PingFang SC\",\"Microsoft YaHei\",\"Noto Sans SC\",system-ui,-apple-system,\"Segoe UI\",Arial,sans-serif;\n  text-align:left;\n  border-radius:22px;\n  overflow:hidden;\n  isolation:isolate;\n  background:linear-gradient(150deg,rgba(255,255,255,.78),rgba(255,255,255,.5) 55%,rgba(238,243,255,.56));\n  -webkit-backdrop-filter:blur(22px) saturate(180%);\n  backdrop-filter:blur(22px) saturate(180%);\n  border:1px solid rgba(255,255,255,.75);\n  box-shadow:0 18px 44px -12px rgba(35,52,140,.35),0 2px 8px rgba(35,52,140,.10),inset 0 1px 0 rgba(255,255,255,.95),inset 0 -1px 0 rgba(255,255,255,.4);\n  transition:width .24s ease,border-radius .24s ease;\n}\n#st-panel *,#st-panel *::before,#st-panel *::after{box-sizing:border-box}\n\n/* 液态高光：两块缓慢漂移的色晕，位于内容之下 */\n#st-panel::before{\n  content:\"\";\n  position:absolute;\n  left:-20%;right:-20%;top:-45%;height:130%;\n  z-index:-1;\n  pointer-events:none;\n  background:\n    radial-gradient(ellipse 55% 52% at 16% 0%,rgba(139,92,246,.26),transparent 62%),\n    radial-gradient(ellipse 48% 48% at 90% 16%,rgba(56,189,248,.22),transparent 62%),\n    radial-gradient(ellipse 40% 40% at 45% 100%,rgba(91,124,250,.14),transparent 70%);\n  animation:st-drift 14s ease-in-out infinite alternate;\n}\n/* 顶边镜面高光 */\n#st-panel::after{\n  content:\"\";\n  position:absolute;\n  left:12px;right:12px;top:0;height:1px;\n  z-index:2;\n  pointer-events:none;\n  background:linear-gradient(90deg,transparent,rgba(255,255,255,.95),transparent);\n}\n@keyframes st-drift{\n  from{transform:translate3d(-3%,0,0) scale(1)}\n  to{transform:translate3d(3%,3%,0) scale(1.05)}\n}\n@keyframes st-rot{to{transform:rotate(360deg)}}\n@keyframes st-breathe{0%,100%{transform:scale(1);filter:saturate(1)}50%{transform:scale(1.07);filter:saturate(1.3)}}\n\n/* ---------- 标题栏（拖拽区） ---------- */\n#st-panel .st-head{\n  display:flex;align-items:center;gap:8px;\n  padding:12px 14px 10px;\n  cursor:grab;\n  user-select:none;-webkit-user-select:none;\n}\n#st-panel .st-head:active{cursor:grabbing}\n#st-panel .st-orb{\n  flex:none;width:22px;height:22px;border-radius:50%;\n  background:conic-gradient(from 210deg,#5b7cfa,#8b5cf6,#38bdf8,#5b7cfa);\n  box-shadow:inset 0 2px 3px rgba(255,255,255,.8),inset 0 -2px 3px rgba(40,50,140,.28),0 3px 8px rgba(91,124,250,.42);\n}\n#st-panel .st-orb.is-busy{animation:st-breathe 1.7s ease-in-out infinite}\n#st-panel .st-name{font-size:14px;font-weight:700;letter-spacing:.2px;color:var(--st-ink);white-space:nowrap}\n#st-panel .st-ver{\n  font-size:11px;line-height:18px;padding:0 7px;border-radius:999px;white-space:nowrap;\n  color:#454d7e;background:rgba(255,255,255,.6);border:1px solid rgba(255,255,255,.9);\n  box-shadow:inset 0 1px 0 rgba(255,255,255,.9);\n}\n#st-panel .st-fold{\n  margin-left:auto;flex:none;display:flex;align-items:center;justify-content:center;\n  width:26px;height:26px;padding:0;border-radius:50%;\n  border:1px solid rgba(255,255,255,.85);\n  background:rgba(255,255,255,.5);\n  color:#3d466f;cursor:pointer;\n  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 1px 3px rgba(35,52,140,.12);\n  transition:background .18s ease;\n}\n#st-panel .st-fold:hover{background:rgba(255,255,255,.85)}\n#st-panel .st-fold:focus-visible{outline:2px solid var(--st-accent);outline-offset:1px}\n#st-panel .st-fold svg{width:12px;height:12px;display:block;transition:transform .22s ease}\n\n/* ---------- 折叠态 ---------- */\n#st-panel.is-collapsed{width:258px}\n#st-panel.is-collapsed .st-head{padding:10px 12px}\n#st-panel.is-collapsed .st-body{display:none}\n#st-panel.is-collapsed .st-fold svg{transform:rotate(180deg)}\n\n/* ---------- 状态区 ---------- */\n#st-panel .st-body{padding:0 14px 14px}\n#st-panel .st-status{display:flex;align-items:flex-start;gap:8px}\n#st-panel .st-spin{\n  display:none;flex:none;width:12px;height:12px;margin-top:4px;border-radius:50%;\n  border:2px solid rgba(91,124,250,.25);border-top-color:var(--st-accent);\n  animation:st-rot .85s linear infinite;\n}\n#st-panel .st-dot{\n  display:none;flex:none;width:8px;height:8px;margin-top:6px;border-radius:50%;\n  background:linear-gradient(135deg,var(--st-accent),var(--st-accent-2));\n  box-shadow:0 0 0 3px rgba(91,124,250,.15);\n}\n#st-panel[data-spin=\"1\"] .st-spin{display:block}\n#st-panel[data-spin=\"0\"] .st-dot{display:block}\n#st-panel .st-status-text{font-size:13px;font-weight:600;line-height:20px;color:#191b3a;word-break:break-word}\n\n/* ---------- 配置胶囊 ---------- */\n#st-panel .st-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}\n#st-panel .st-chip{\n  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;\n  font-size:11px;line-height:19px;padding:0 9px;border-radius:999px;\n  color:#39406b;background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.9);\n  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 1px 2px rgba(35,52,140,.07);\n}\n#st-panel .st-chip::before{content:\"\";width:5px;height:5px;border-radius:50%;background:var(--st-accent);flex:none}\n#st-panel .st-chip.is-off{color:#8b90ad;opacity:.72}\n#st-panel .st-chip.is-off::before{background:#a7abc4}\n#st-panel .st-chip.is-accent{\n  color:#fff;border-color:transparent;\n  background:linear-gradient(135deg,var(--st-accent),var(--st-accent-2));\n  box-shadow:0 3px 8px rgba(99,102,241,.35),inset 0 1px 0 rgba(255,255,255,.35);\n}\n#st-panel .st-chip.is-accent::before{background:#fff}\n\n/* ---------- 底部说明 ---------- */\n#st-panel .st-foot{\n  margin-top:10px;padding-top:9px;\n  border-top:1px solid rgba(125,140,200,.2);\n  font-size:11px;line-height:17px;color:var(--st-ink-soft);\n}\n\n/* ---------- 深色页面适配 ---------- */\n@media (prefers-color-scheme: dark){\n  #st-panel{\n    color:#e9ebfa;\n    background:linear-gradient(150deg,rgba(28,30,58,.8),rgba(24,26,50,.58) 55%,rgba(36,32,74,.6));\n    border-color:rgba(255,255,255,.18);\n    box-shadow:0 18px 44px -12px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.22);\n  }\n  #st-panel .st-name{color:#f2f3ff}\n  #st-panel .st-status-text{color:#eef0ff}\n  #st-panel .st-ver{color:#c9cdf2;background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.2);box-shadow:none}\n  #st-panel .st-fold{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.22);color:#d9dcf6;box-shadow:none}\n  #st-panel .st-fold:hover{background:rgba(255,255,255,.2)}\n  #st-panel .st-chip{color:#d5d8f2;background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18);box-shadow:none}\n  #st-panel .st-chip.is-off{color:#8a8fb3}\n  #st-panel .st-chip.is-accent{color:#fff;border-color:transparent;background:linear-gradient(135deg,#5b7cfa,#8b5cf6)}\n  #st-panel .st-foot{color:#9aa0c4;border-top-color:rgba(255,255,255,.12)}\n}\n\n/* ---------- 减少动效 ---------- */\n@media (prefers-reduced-motion: reduce){\n  #st-panel::before,#st-panel .st-spin,#st-panel .st-orb.is-busy{animation:none}\n  #st-panel,#st-panel .st-fold svg{transition:none}\n}\n\n/* ---------- 可交互控制台：操作按钮 / 开关胶囊 / 告警 ---------- */\n#st-panel .st-actions{display:flex;gap:6px;margin-top:11px}\n#st-panel .st-btn{\n  flex:1;min-width:0;font:inherit;font-size:11px;line-height:26px;padding:0 6px;border-radius:10px;cursor:pointer;\n  color:#2c3262;background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.85);\n  box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 1px 2px rgba(35,52,140,.08);\n  transition:background .18s ease;\n}\n#st-panel .st-btn:hover{background:rgba(255,255,255,.85)}\n#st-panel .st-btn:active{transform:translateY(1px)}\n#st-panel .st-btn:focus-visible{outline:2px solid #5b7cfa;outline-offset:1px}\n#st-panel .st-btn.is-on{color:#fff;border-color:transparent;background:linear-gradient(135deg,#5b7cfa,#8b5cf6)}\n#st-panel .st-sec{margin-top:10px;font-size:11px;color:#6d7396}\n#st-panel button.st-chip{font-family:inherit;cursor:pointer}\n#st-panel button.st-chip:hover{background:rgba(255,255,255,.85)}\n#st-panel .st-chip.st-toggle.is-on{background:rgba(255,255,255,.8);color:#1f2547}\n#st-panel .st-chip.st-toggle.is-off{text-decoration:line-through}\n#st-panel[data-warn=\"1\"] .st-status-text{color:#b3261e}\n\n@media (prefers-color-scheme: dark){\n  #st-panel .st-btn{color:#d5d8f2;background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18);box-shadow:none}\n  #st-panel .st-btn:hover{background:rgba(255,255,255,.2)}\n  #st-panel .st-btn.is-on{color:#fff;border-color:transparent;background:linear-gradient(135deg,#5b7cfa,#8b5cf6)}\n  #st-panel .st-sec{color:#9aa0c4}\n  #st-panel button.st-chip:hover{background:rgba(255,255,255,.2)}\n  #st-panel .st-chip.st-toggle.is-on{background:rgba(255,255,255,.14);color:#e3e6fb}\n  #st-panel[data-warn=\"1\"] .st-status-text{color:#ff9e9e}\n}";
 var PANEL_PREFS_KEY = 'st.panel.prefs.v1';
+
+// 面板可切换的布尔设置（点击即改，立即广播给各 frame 并持久化）
+var PANEL_TOGGLES = [
+    { key: 'jump', label: '自动切章' },
+    { key: 'video', label: '视频' },
+    { key: 'audio', label: '音频' },
+    { key: 'docs', label: '文档' },
+    { key: 'book', label: '图书' },
+    { key: 'queue', label: '队列模式' }
+];
 
 function panelDoc() {
     try { if (top && top.document) return top.document; } catch (e) { }
@@ -480,25 +697,72 @@ function savePanelPrefs(p) {
     try { _self.localStorage && _self.localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify(p)); } catch (e) { }
 }
 
+// 汇总诊断文本（“复制诊断”按钮 / 兜底日志用）
+function buildDiagText() {
+    var lines = ['[StarStudy] 诊断快照 ' + new Date().toISOString()];
+    try { lines.push('version: ' + ((typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '')); } catch (e) { }
+    try { lines.push('setting: ' + JSON.stringify(pickRuntimeSettings())); } catch (e) { }
+    try {
+        var st = runtimeStatus() || {};
+        var paused = false;
+        try { paused = !!(top && top.__stPaused); } catch (e2) { }
+        lines.push('status: ' + JSON.stringify({
+            paused: paused, rate: st.rate || null, queue: st.queue || null,
+            notice: st.notice && st.notice.until > Date.now() ? st.notice.text : null
+        }));
+    } catch (e) { }
+    try {
+        var doc = panelDoc();
+        var f = doc && doc.querySelector('iframe[src*="/knowledge/cards"]');
+        var info = f && f.contentWindow && f.contentWindow.__stDiagInfo;
+        lines.push('cards: ' + (info ? JSON.stringify(info) : '(未找到 cards 调度器信息)'));
+    } catch (e) { lines.push('cards: 读取失败 ' + (e && e.message)); }
+    return lines.join('\n');
+}
+
+function fallbackCopyText(text) {
+    try {
+        var doc = panelDoc();
+        var ta = doc.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        doc.body.appendChild(ta);
+        ta.select();
+        doc.execCommand('copy');
+        doc.body.removeChild(ta);
+    } catch (e) { console.warn('[StarStudy] 复制失败，请手动复制：' + text); }
+}
+
+function copyDiagnostics(btn) {
+    var text = buildDiagText();
+    var old = btn.textContent;
+    function done() {
+        btn.textContent = '已复制';
+        setTimeout(function () { btn.textContent = old; }, 1500);
+    }
+    try {
+        if (_self.navigator && _self.navigator.clipboard && _self.navigator.clipboard.writeText) {
+            _self.navigator.clipboard.writeText(text).then(done, function () { fallbackCopyText(text); done(); });
+            return;
+        }
+    } catch (e) { }
+    fallbackCopyText(text);
+    done();
+}
+
 var Panel = {
+    timer: null,
     resizedBound: false,
 
-    // 组装面板 HTML（胶囊内容来自运行时 setting）
+    // 组装面板 HTML
     template: function () {
-        var chips = [];
-        function chip(text, on, accent) {
-            chips.push('<span class="st-chip' + (on ? ' is-on' : ' is-off') + (accent ? ' is-accent' : '') + '">' + text + '</span>');
-        }
-        chip(setting.rateMax ? '倍速 · ' + (setting.rateLimit > 0 ? '≤' + setting.rateLimit + 'x' : '最大') : '倍速 · 关', !!setting.rateMax, !!setting.rateMax);
-        chip('跳过 work 任务点', true);
-        chip('视频', !!setting.video);
-        chip('音频', !!setting.audio);
-        chip('文档', !!setting.docs);
-        chip('图书', !!setting.book);
-        if (setting.review) chip('复习模式', true);
-        if (!setting.jump) chip('不自动切章', false);
-
         var ver = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '';
+        var togs = PANEL_TOGGLES.map(function (t) {
+            var on = !!setting[t.key];
+            return '<button type="button" class="st-chip st-toggle' + (on ? ' is-on' : ' is-off') + '" data-toggle="' + t.key + '" title="点击切换（对后续任务点生效）">' + t.label + '</button>';
+        }).join('');
+        var rm = setting.rateMode === 'max' ? '极限 max' : '菜单档 menu';
         return '' +
             '<div class="st-head">' +
                 '<span class="st-orb" aria-hidden="true"></span>' +
@@ -514,7 +778,20 @@ var Panel = {
                     '<span class="st-dot" aria-hidden="true"></span>' +
                     '<span class="st-status-text">正在自动执行相关任务，请喝杯茶耐心等待......</span>' +
                 '</div>' +
-                '<div class="st-chips">' + chips.join('') + '</div>' +
+                '<div class="st-chips st-live">' +
+                    '<span class="st-chip is-accent" data-live="rate">倍速 · 待播放</span>' +
+                    '<span class="st-chip" data-live="queue">任务点 · -/-</span>' +
+                    '<span class="st-chip is-on">work 仅跳过</span>' +
+                '</div>' +
+                '<div class="st-actions">' +
+                    '<button type="button" class="st-btn" id="st-btn-pause" title="暂停/恢复调度（已开始的视频会继续播完）">暂停</button>' +
+                    '<button type="button" class="st-btn" id="st-btn-skip" title="立即切到下一小节">跳过本节</button>' +
+                    '<button type="button" class="st-btn" id="st-btn-diag" title="复制诊断信息到剪贴板">复制诊断</button>' +
+                '</div>' +
+                '<div class="st-sec">设置（点击切换，对后续任务点生效）</div>' +
+                '<div class="st-chips st-toggles">' + togs +
+                    '<button type="button" class="st-chip st-toggle is-on" data-ratemode="1" title="点击切换倍速档位：菜单档=播放器菜单最大档(2x)，极限档=探测 video 上限(16x，风险高)">倍速档位：' + rm + '</button>' +
+                '</div>' +
                 '<div class="st-foot">已停用自动答题与自动提交 · 章节测验/作业仅跳过不做</div>' +
             '</div>';
     },
@@ -535,6 +812,7 @@ var Panel = {
         var box = doc.createElement('div');
         box.id = 'st-panel';
         box.setAttribute('data-spin', '1');
+        box.setAttribute('data-warn', '0');
         box.innerHTML = Panel.template();
         doc.body.appendChild(box);
 
@@ -551,11 +829,55 @@ var Panel = {
                 var p = loadPanelPrefs();
                 p.collapsed = collapsed;
                 savePanelPrefs(p);
-                // 折叠后宽度变化，位置重新夹回视口
                 Panel.place(box, box.offsetLeft, box.offsetTop);
             });
         }
         Panel.bindDrag(box, box.querySelector('.st-head'));
+
+        // 按钮统一走事件委托（排除 .st-head 拖拽区与折叠按钮）
+        box.addEventListener('click', function (e) {
+            var btn = e.target && e.target.closest ? e.target.closest('button') : null;
+            if (!btn || !box.contains(btn)) return;
+            e.stopPropagation();
+
+            if (btn.id === 'st-btn-pause') {
+                try { top.__stPaused = !top.__stPaused; } catch (err) { }
+                noticeStatus(top.__stPaused ? '已暂停调度：新任务点不会再启动，已开始的视频会继续播完' : '已恢复调度', 'info', 6000);
+                Panel.liveTick();
+                return;
+            }
+            if (btn.id === 'st-btn-skip') {
+                try { top.__stSkipRequest = Date.now(); } catch (err) { }
+                noticeStatus('已请求跳过本节，调度器会在约 1 秒内切到下一小节', 'info', 6000);
+                Panel.liveTick();
+                return;
+            }
+            if (btn.id === 'st-btn-diag') {
+                copyDiagnostics(btn);
+                return;
+            }
+            var key = btn.getAttribute('data-toggle');
+            if (key) {
+                setting[key] = !setting[key];
+                publishSettings();
+                Panel.refreshStatic();
+                Panel.liveTick();
+                return;
+            }
+            if (btn.getAttribute('data-ratemode')) {
+                setting.rateMode = setting.rateMode === 'max' ? 'menu' : 'max';
+                publishSettings();
+                Panel.refreshStatic();
+                Panel.liveTick();
+                return;
+            }
+        });
+
+        Panel.liveTick();
+        if (Panel.timer) clearInterval(Panel.timer);
+        Panel.timer = setInterval(function () {
+            try { Panel.liveTick(); } catch (e) { }
+        }, 1000);
 
         if (!Panel.resizedBound) {
             Panel.resizedBound = true;
@@ -568,16 +890,66 @@ var Panel = {
         }
     },
 
-    setStatus: function (text, spinning) {
-        try {
-            var el = panelEl();
-            if (!el) return;
-            el.setAttribute('data-spin', spinning ? '1' : '0');
-            var t = el.querySelector('.st-status-text');
-            if (t) t.textContent = text == null ? '' : String(text);
-            var orb = el.querySelector('.st-orb');
-            if (orb) orb.className = 'st-orb' + (spinning ? ' is-busy' : '');
-        } catch (e) { }
+    // 刷新配置开关按钮的选中态
+    refreshStatic: function () {
+        var el = panelEl();
+        if (!el) return;
+        [].forEach.call(el.querySelectorAll('[data-toggle]'), function (btn) {
+            var k = btn.getAttribute('data-toggle');
+            btn.className = 'st-chip st-toggle ' + (setting[k] ? 'is-on' : 'is-off');
+        });
+        var rb = el.querySelector('[data-ratemode]');
+        if (rb) rb.textContent = '倍速档位：' + (setting.rateMode === 'max' ? '极限 max' : '菜单档 menu');
+    },
+
+    // 每秒轮询渲染：状态文字（运行中 / 暂停 / 告警）、实时倍速、任务点进度、暂停按钮
+    liveTick: function () {
+        var el = panelEl();
+        if (!el) return;
+        var st = runtimeStatus() || {};
+        var paused = false;
+        try { paused = !!(top && top.__stPaused); } catch (e) { }
+
+        var notice = st.notice;
+        var text, warn = false, spin = false;
+        if (notice && notice.until > Date.now()) {
+            text = notice.text;
+            warn = notice.level === 'warn';
+        } else if (paused) {
+            text = '已暂停调度（点击“继续”恢复；已开始的视频会继续播完）';
+        } else {
+            text = '正在自动执行相关任务，请喝杯茶耐心等待......';
+            spin = true;
+        }
+        el.setAttribute('data-spin', spin ? '1' : '0');
+        el.setAttribute('data-warn', warn ? '1' : '0');
+        var t = el.querySelector('.st-status-text');
+        if (t && t.textContent !== text) t.textContent = text;
+        var orb = el.querySelector('.st-orb');
+        if (orb) orb.className = 'st-orb' + (spin ? ' is-busy' : '');
+
+        var rateEl = el.querySelector('[data-live="rate"]');
+        if (rateEl) {
+            var rateTxt;
+            if (!setting.rateMax) rateTxt = '倍速 · 关';
+            else if (st.rate) rateTxt = '倍速 · ' + st.rate + 'x' + (setting.rateMode === 'max' ? '（max）' : '');
+            else rateTxt = '倍速 · ' + (setting.rateMode === 'max' ? 'max 待播放' : '菜单档待播放');
+            if (rateEl.textContent !== rateTxt) rateEl.textContent = rateTxt;
+            rateEl.className = 'st-chip ' + (setting.rateMax ? 'is-accent' : 'is-off');
+        }
+        var qEl = el.querySelector('[data-live="queue"]');
+        if (qEl) {
+            var q = st.queue;
+            var qTxt = q ? ('任务点 · 完成 ' + Math.max(0, q.total - q.pending) + '/' + q.total) : '任务点 · -/-';
+            if (qEl.textContent !== qTxt) qEl.textContent = qTxt;
+            qEl.className = 'st-chip ' + (q && q.total ? 'is-on' : 'is-off');
+        }
+        var pb = el.querySelector('#st-btn-pause');
+        if (pb) {
+            var pTxt = paused ? '继续' : '暂停';
+            if (pb.textContent !== pTxt) pb.textContent = pTxt;
+            pb.className = 'st-btn' + (paused ? ' is-on' : '');
+        }
     },
 
     place: function (box, x, y) {
@@ -622,7 +994,6 @@ var Panel = {
             moved = false;
             sx = e.clientX; sy = e.clientY;
             sl = r.left; st = r.top;
-            // 统一改成 left/top 驱动（原先是 left/top，这里再写一次以防被外部样式改动）
             box.style.left = sl + 'px';
             box.style.top = st + 'px';
             ownerDoc.addEventListener('mousemove', onMove, true);
@@ -683,11 +1054,10 @@ if (url.endsWith('/mycourse/studentstudy')) {
     }).appendTo('.zt_logo').parent().width('auto');
 } else if (location.hostname == 'i.mooc.chaoxing.com') { } else if (url == '/exam-ans/exam/test') { };
 
-// 进入挂机页面时把面板切回“运行中”状态
+// 清理遗留的循环标记；面板状态文字由面板每秒轮询渲染（运行中 / 已暂停 / 告警）
 function switchToNormal() {
     clearInterval(setting.loop);
     delete setting.loop;
-    Panel.setStatus('正在自动执行相关任务，请喝杯茶耐心等待......', true);
 }
 
 })();

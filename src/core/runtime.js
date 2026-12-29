@@ -11,5 +11,12 @@ if (location.href.indexOf('mooc2=1') != -1) {
 }
 _self.alert = console.log;
 
+// 运行时设置：读取本地保存的面板覆盖值；子 frame 再从 top 窗口同步面板刚改的实时设置
+loadSavedSettings();
+adoptLiveSettings();
+if (top === _self) {
+    try { top.__stLiveSetting = pickRuntimeSettings(); } catch (e) { }
+}
+
 // 说明：任务点队列改由 knowledge/cards 页的调度器统一驱动（见 core/jobs.js），
 // 任务点 iframe 只需注册启动钩子，不再在 runtime 里组装 setting.job 选择器。

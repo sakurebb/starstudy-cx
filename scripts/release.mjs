@@ -14,7 +14,7 @@
  *   3) 在 CHANGELOG.md 顶部插入新版本小节（条目由你补全）
  *   4) 重新构建 dist/ 并运行自检；任一步失败自动回滚并恢复构建产物
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +59,16 @@ const changelogRaw = readFileSync(changelogPath, 'utf8');
 const pkg = JSON.parse(pkgRaw);
 pkg.version = next;
 
+// package-lock.json 的根版本同步更新（不存在则跳过）
+const lockPath = join(root, 'package-lock.json');
+const lockRaw = existsSync(lockPath) ? readFileSync(lockPath, 'utf8') : null;
+let lock = null;
+if (lockRaw) {
+  lock = JSON.parse(lockRaw);
+  lock.version = next;
+  if (lock.packages && lock.packages['']) lock.packages[''].version = next;
+}
+
 // README：徽章 + 文末“当前版本”
 let readme = readmeRaw
   .replace(`version-${cur}-informational.svg`, `version-${next}-informational.svg`)
@@ -75,16 +85,19 @@ if (idx === -1) {
 const changelog = changelogRaw.slice(0, idx + 1) + section + changelogRaw.slice(idx + 1);
 
 writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+if (lock) writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n', 'utf8');
 writeFileSync(readmePath, readme, 'utf8');
 writeFileSync(changelogPath, changelog, 'utf8');
 
 const run = (cmd, args) => spawnSync(cmd, args, { cwd: root, stdio: 'inherit' });
 const build = run(process.execPath, ['build/build.mjs']);
 const test = build.status === 0 ? run(process.execPath, ['tests/verify.mjs']) : { status: 1 };
+const domTest = test.status === 0 ? run(process.execPath, ['--test', 'tests/dom.test.mjs']) : { status: 1 };
 
-if (build.status !== 0 || test.status !== 0) {
+if (build.status !== 0 || test.status !== 0 || domTest.status !== 0) {
   console.error('\n[release] 构建或自检失败，回滚版本号/README/CHANGELOG，并重建旧版本产物……');
   writeFileSync(pkgPath, pkgRaw, 'utf8');
+  if (lockRaw) writeFileSync(lockPath, lockRaw, 'utf8');
   writeFileSync(readmePath, readmeRaw, 'utf8');
   writeFileSync(changelogPath, changelogRaw, 'utf8');
   run(process.execPath, ['build/build.mjs']);

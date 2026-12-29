@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "StarStudy 星课助手",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "StarStudy 星课助手（本地版）：超星学习通视频/音频/文档/图书任务点自动挂机，视频按支持的最大倍速播放，work 测验/作业任务点仅跳过不做；不含自动答题与自动提交，无外部依赖。",
   "minimum_chrome_version": "111",
   "icons": {
