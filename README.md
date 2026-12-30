@@ -1,7 +1,7 @@
 # StarStudy 星课助手
 
 ![license](https://img.shields.io/badge/license-MIT-blue.svg)
-![version](https://img.shields.io/badge/version-1.3.0-informational.svg)
+![version](https://img.shields.io/badge/version-1.3.1-informational.svg)
 ![chromium](https://img.shields.io/badge/Chromium-%E2%89%A5111-4285F4.svg)
 
 面向 **超星学习通（chaoxing.com）** 的本地挂机工具，同时提供 **油猴脚本** 与 **Manifest V3 浏览器扩展** 两种形态（同一份源码构建）：自动完成视频 / 音频 / 文档 / 图书任务点，视频按支持的最大倍速播放，遇到章节测验 / 作业（work）任务点只跳过不做。**不含自动答题、自动勾选、自动提交**，不向任何第三方服务器发请求，无外部依赖。
@@ -16,7 +16,7 @@
 |---|---|
 | 视频挂机 | 自动静音开播；倍速档位可选：`菜单档`（默认，取播放器倍速菜单最大档，当前页面实测 2x）或 `极限档`（探测 `<video>` 上限，Edge/Chromium 通常 16×，平台风控风险高）；倍速被播放器重置时自动补回，实际倍速实时显示在面板 |
 | 音频 / 文档 / 图书 | 按原有任务点逻辑自动完成 |
-| 任务点队列 | 由 `knowledge/cards` 页的调度器统一驱动：每 1.2s 用原生 DOM 统计未完成任务点 iframe，队列模式下只启动文档顺序第一个（经 `iframe.contentWindow.__stStartJob()` 钩子），完成后自动启动下一个；并行模式启动全部；全部完成后自动切下一小节 |
+| 任务点队列 | 由 `knowledge/cards` 页的调度器统一驱动：每 1.2s 用原生 DOM 统计未完成任务点 iframe，队列模式下只启动文档顺序第一个（经 `iframe.contentWindow.__stStartJob()` 钩子），完成后自动启动下一个；并行模式启动全部；全部完成后自动切下一小节。只有带 `.ans-job-icon` 标记的 iframe 才算任务点，非任务点视频/文档不参与调度、不阻塞切章 |
 | 跳过 work 任务点 | 章节测验 / 作业（`iframe[src*="/work/index.html"]`）不在任务点队列中，脚本不进入答题页、不填写、不提交；视频照常播放 |
 | 防暂停 | 拦截 `mouseout` 阻止切屏暂停；屏蔽视频内弹题（`richvideo/initdatawithviewerV2` 响应置空） |
 | 面板（可交互控制台） | 液态玻璃风格悬浮面板：运行状态（运行中 / 已暂停 / 告警）、实时倍速与任务点进度、`暂停 / 继续`、`跳过本节`、`复制诊断`；设置区可点选切换 `自动切章 / 视频 / 音频 / 文档 / 图书 / 队列模式 / 倍速档位`（立即生效并持久化到 localStorage，对后续任务点生效）；可拖拽、可折叠，位置与折叠状态本地记忆，跟随系统深色模式 |
@@ -169,7 +169,7 @@ git push origin v1.2.3
 
 ## 版本记录
 
-见 [CHANGELOG.md](./CHANGELOG.md)。当前版本：**v1.3.0**。
+见 [CHANGELOG.md](./CHANGELOG.md)。当前版本：**v1.3.1**。
 
 ## 致谢与许可
 

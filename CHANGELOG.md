@@ -2,6 +2,16 @@
 
 本项目采用 [SemVer](https://semver.org/)；格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。
 
+## [1.3.1] - 2026-12-30
+
+### Fixed
+- **小节里的视频不是任务点（没有 `.ans-job-icon` 标记）时页面卡住、无法切到下一节**：
+  - 根因一：`sectionAllDone()` 的“防误跳保护”在“有视频 iframe 但一个 `.ans-job-icon` 都没有”时永远返回 `false`，`toNext()` 永不触发；
+  - 根因二：`jobIconOf()` 的兜底查找会顺着祖先（`p.editor-iframe`）的前置兄弟跨进上一个任务点，把上一个任务点的 icon 误认成自己的，使非任务点视频被当作待完成任务点驱动（而它永远不会被标记完成）；
+  - 修复：`sectionAllDone()` 只统计带 `.ans-job-icon` 的任务点，没有任务点即视为完成、可切章；`jobIconOf()` 只在 iframe 自身前置兄弟与其所属任务点容器（`.ans-attach-ct` / `.videoContainer`）内部查找 icon；非任务点视频/文档不参与调度、不驱动播放、不阻塞切章；
+  - 面板：本节没有任务点时进度胶囊显示 `任务点 · 无`。
+- 新增回归测试：`tests/dom.test.mjs` 第 7 组「非任务点视频（无 .ans-job-icon）不参与调度也不阻塞切章」（仅非任务点视频 / 2 任务点 + 1 非任务点视频混合 两种场景），7 组全部通过。
+
 ## [1.3.0] - 2026-12-30
 
 ### Added

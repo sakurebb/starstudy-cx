@@ -22,11 +22,12 @@ function quietConsole() {
 
 // 构造 knowledge/cards 模拟页：n 个视频任务点（结构照真实页面：div.ans-attach-ct.videoContainer 内
 // 放 div.ans-job-icon + iframe），每个 iframe 里塞入 config + jobs 并注册计数钩子
-function makeCards({ n = 3, queue = 1, stallTime = 0 } = {}) {
+function makeCards({ n = 3, queue = 1, stallTime = 0, noIcon = [] } = {}) {
   let html = '<!doctype html><html><head></head><body><div class="ans-cc"><div class="wrap">';
   for (let i = 1; i <= n; i++) {
+    const icon = noIcon.includes(i) ? '' : '<div class="ans-job-icon ans-job-icon-clear"></div>';
     html += '<p class="editor-iframe"><div id="job' + i + '" class="ans-attach-ct videoContainer">' +
-      '<div class="ans-job-icon ans-job-icon-clear"></div>' +
+      icon +
       '<iframe id="f' + i + '" src="/ananas/modules/video/index.html?workId=' + i + '"></iframe></div></p>';
   }
   html += '</div></div></body></html>';
@@ -122,6 +123,32 @@ test('独立 iframe（无调度器）到兜底延迟后自启一次', async (t) 
   await sleep(2800);
   assert.equal(hits(), '1');
   dom.window.close();
+});
+
+test('非任务点视频（无 .ans-job-icon）不参与调度也不阻塞切章', async (t) => {
+  // 场景 A：本节只有一个非任务点视频 → 无待完成任务点，sectionAllDone 为 true，且不会被驱动播放
+  const a = makeCards({ n: 1, queue: 1, noIcon: [1] });
+  t.after(() => a.dom.window.close());
+  a.w.checkToNext();
+  await sleep(300);
+  assert.equal(a.hits(), '0', '非任务点视频不应被调度启动');
+  assert.equal(a.w.pendingJobs(a.doc).length, 0);
+  assert.equal(a.w.sectionAllDone(), true, '没有任务点时 sectionAllDone 应为 true（可正常切下一节）');
+
+  // 场景 B：两个任务点视频 + 一个非任务点视频 → 只调度前两个；两个任务点完成后即可切章
+  const b = makeCards({ n: 3, queue: 1, noIcon: [3] });
+  t.after(() => b.dom.window.close());
+  b.w.checkToNext();
+  await sleep(300);
+  assert.equal(b.hits(), '1,0,0');
+  assert.equal(b.w.pendingJobs(b.doc).length, 2);
+  b.doc.getElementById('job1').querySelector('.ans-job-icon').classList.add('ans-job-finished');
+  await sleep(1400);
+  assert.equal(b.hits(), '1,1,0');
+  b.doc.getElementById('job2').classList.add('ans-job-finished');
+  assert.equal(b.w.sectionAllDone(), true, '任务点全部完成后，未完成标记的非任务点视频不应阻塞切章');
+  await sleep(1400);
+  assert.equal(b.hits(), '1,1,0', '非任务点视频（第 3 个）始终不应被驱动');
 });
 
 test('完整脚本：面板挂载、开关切换持久化、暂停/跳过/诊断、折叠与拖拽记忆', async (t) => {

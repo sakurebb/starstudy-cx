@@ -277,9 +277,9 @@ var Panel = {
         var qEl = el.querySelector('[data-live="queue"]');
         if (qEl) {
             var q = st.queue;
-            var qTxt = q ? ('任务点 · 完成 ' + Math.max(0, q.total - q.pending) + '/' + q.total) : '任务点 · -/-';
+            var qTxt = (q && q.total > 0) ? ('任务点 · 完成 ' + Math.max(0, q.total - q.pending) + '/' + q.total) : '任务点 · 无';
             if (qEl.textContent !== qTxt) qEl.textContent = qTxt;
-            qEl.className = 'st-chip ' + (q && q.total ? 'is-on' : 'is-off');
+            qEl.className = 'st-chip ' + (q && q.total > 0 ? 'is-on' : 'is-off');
         }
         var pb = el.querySelector('#st-btn-pause');
         if (pb) {

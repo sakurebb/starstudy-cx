@@ -3,7 +3,7 @@
 (function () {
 'use strict';
 var unsafeWindow = window,
-    GM_info = { script: { version: "1.3.0" } };
+    GM_info = { script: { version: "1.3.1" } };
 
 // ---------- config ----------
 ///////////////////////////////////////////////////////////////////////////////
@@ -196,18 +196,24 @@ function jobLabel(ifr) {
     return 'job';
 }
 
-// 找任务点 iframe 对应的 .ans-job-icon 标记：可能是 iframe 的前置兄弟，或在祖先元素的前置兄弟/兄弟内部
+// 找任务点 iframe 对应的 .ans-job-icon 标记。
+// 只在“自己的前置兄弟”与“自己所属的任务点容器（.ans-attach-ct / .videoContainer）内部”查找，
+// 不能顺着祖先的前置兄弟往外找——那样会把上一个任务点的 icon 误认成自己的（非任务点视频被误判为任务点）。
 function jobIconOf(ifr) {
-    var n = ifr;
+    var s = ifr.previousElementSibling;
+    while (s) {
+        if (s.classList && s.classList.contains('ans-job-icon')) return s;
+        if (s.querySelector) {
+            var inner = s.querySelector('.ans-job-icon');
+            if (inner) return inner;
+        }
+        s = s.previousElementSibling;
+    }
+    var n = ifr.parentNode;
     for (var depth = 0; depth < 3 && n && n.nodeType === 1; depth++) {
-        var sib = n.previousElementSibling;
-        while (sib) {
-            if (sib.classList && sib.classList.contains('ans-job-icon')) return sib;
-            if (sib.querySelector) {
-                var inner = sib.querySelector('.ans-job-icon');
-                if (inner) return inner;
-            }
-            sib = sib.previousElementSibling;
+        if (n.classList && (n.classList.contains('ans-attach-ct') || n.classList.contains('videoContainer'))) {
+            if (n.classList.contains('ans-job-icon')) return n;
+            return n.querySelector ? n.querySelector('.ans-job-icon') : null;
         }
         n = n.parentNode;
     }
@@ -271,18 +277,12 @@ function pendingJobs(doc) {
     return markedJobs(doc).filter(function (ifr) { return !jobIsFinished(ifr); });
 }
 
-// 本节任务点是否全部完成；有任务点 iframe 却完全找不到 .ans-job-icon 标记时返回 false 并警告一次，避免误跳章节
+// 本节任务点是否全部完成。
+// 只有带 .ans-job-icon 标记的 iframe 才算任务点：没有标记的视频/文档是“非任务点内容”，
+// 不参与调度也不阻塞切章；本节一个任务点都没有时直接视为完成（可切下一小节）。
 function sectionAllDone() {
-    var all = jobIframes(document);
-    if (!all.length) return true;
-    var marked = all.filter(function (ifr) { return !!jobIconOf(ifr); });
-    if (!marked.length) {
-        if (!sectionAllDone.warned) {
-            sectionAllDone.warned = true;
-            console.warn('[StarStudy] 未找到 .ans-job-icon 任务点标记，已暂停本节自动切章，请反馈页面结构');
-        }
-        return false;
-    }
+    var marked = markedJobs(document);
+    if (!marked.length) return true;
     return marked.every(function (ifr) { return jobIsFinished(ifr); });
 }
 
@@ -928,9 +928,9 @@ var Panel = {
         var qEl = el.querySelector('[data-live="queue"]');
         if (qEl) {
             var q = st.queue;
-            var qTxt = q ? ('任务点 · 完成 ' + Math.max(0, q.total - q.pending) + '/' + q.total) : '任务点 · -/-';
+            var qTxt = (q && q.total > 0) ? ('任务点 · 完成 ' + Math.max(0, q.total - q.pending) + '/' + q.total) : '任务点 · 无';
             if (qEl.textContent !== qTxt) qEl.textContent = qTxt;
-            qEl.className = 'st-chip ' + (q && q.total ? 'is-on' : 'is-off');
+            qEl.className = 'st-chip ' + (q && q.total > 0 ? 'is-on' : 'is-off');
         }
         var pb = el.querySelector('#st-btn-pause');
         if (pb) {
